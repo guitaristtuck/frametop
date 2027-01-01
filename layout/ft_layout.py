@@ -44,6 +44,8 @@ you face (yaw only), like a recenter. It lives in ~/.config/frametop-layout.json
    "panel_size": [w, h],              gamescope: last measured panel size
    "hosts": [{"name": "desk-pc", "address": "192.0.2.20", ft-screens: other machines' displays
               "direct": ["10.35.78.20"],          its Steam Link dongle on the Frame's hotspot
+              "first_address": "192.0.2.9",       only once its address changed: what its panels'
+                                                          dashboard places are remembered under
               "route": "auto",                    auto (the dongle when it answers) | network |
                                                           dongle (only; ft-stream reads both)
               "mic": false,                       send the Frame's microphone to it (needs
@@ -149,6 +151,12 @@ Usage (on the Frame host; Frametop Settings calls it too):
                                      monitors: while one of its display panels streams, the PC
                                      turns off each monitor with no connected panel here and puts
                                      the others in their panel's mode (Frametop's Vibepollo)
+  ft-layout remote host NAME address=ADDRESS
+                                     its new address, with its sign-in and its displays kept
+                                     (ft_findhost; refused when another computer answers there)
+  ft-layout remote find|learn ADDRESS[:PORT]
+                                     (ft-screens) its streams can't reach a host: look for it on the
+                                     network by its key, and move it | keep the key of one that's live
   ft-layout remote connect ID...     start their streams again (and keep them on)
   ft-layout remote disconnect ID...  stop their streams and panels until connected again
   ft-layout remote away on [game]|off  the headset went off (game: Frametop paused for a VR game),
@@ -1196,7 +1204,7 @@ def start_remote(sock, n, host, d):
     w, h = stream_size(*d.get("size", [2560, 1440]))
     label = f"{host.get('name') or host['address']}: {d.get('label') or d['id']}"
     reply = sock.ask(f"remote {n} start {d['client']} {display_target(host, d)} {d['app']} {int(w)}x{int(h)} "
-                     f"{int(d.get('fps', 60))} {int(d.get('bitrate', 0))} {remote_size(d)[0]:.3f} {tile_key(d)}{label}")
+                     f"{int(d.get('fps', 60))} {int(d.get('bitrate', 0))} {remote_size(d)[0]:.3f} {was_key(host)}{tile_key(d)}{label}")
     if reply == "ok restored":
         # Back as it was, hidden or not as it was then: one shown or hidden while disconnected
         # (only saved, with no panel to tell) gets that now. utrack's fix (issue 81's branch).
@@ -1212,6 +1220,13 @@ def start_remote(sock, n, host, d):
         except RuntimeError as e:
             log(f"remote display {d['id']}: {e}")  # an ft-screens from before scales
     return reply
+
+
+def was_key(host):
+    """A host's "was=ADDRESS " for ft-screens once its address changed (ft_findhost): what its panels'
+    dashboard places, size locks and the like are remembered under."""
+    first = str(host.get("first_address") or "")
+    return f"was={first} " if first != host["address"] and re.fullmatch(r"[A-Za-z0-9.-]{1,63}", first) else ""
 
 
 def tile_key(d):
@@ -1496,6 +1511,12 @@ def remote_command(args):
                   f"{stream_settings(d.get('fps', 60), d.get('bitrate', 0))}{routes} "
                   f"{state}{' hidden' if d.get('hidden') else ''}  {d.get('label', '')}")
         return
+    if what in ("find", "learn") and len(args) == 2:
+        import ft_findhost   # (its own module: a computer whose address changed)
+        return getattr(ft_findhost, what)(sys.modules[__name__], args[1])
+    if what == "host" and len(args) == 3 and args[2].startswith("address="):
+        import ft_findhost
+        return ft_findhost.set_address(sys.modules[__name__], args[1], args[2].partition("=")[2])
     if what == "host" and len(args) >= 3:
         layout = load_layout()
         host = next((h for h in layout.get("hosts", []) if h.get("name") == args[1]), None)
@@ -1531,6 +1552,7 @@ def remote_command(args):
             else:
                 raise RuntimeError(f"remote host: {kv!r}? (route=auto|network|dongle direct=ADDRESS[,ADDRESS]|none "
                                    "mic=on|off input=on|off|keyboard|mouse clipboard=on|off windows=PORT|off monitors=on|off "
+                                   "or address=ADDRESS by itself; "
                                    "kb_layout=qwerty|dvorak|dvorak-qwerty-cmd|colemak|none keymap=FROM:TO[,...]|none "
                                    "scroll_speed=0.1..10|none)")
         save_layout(layout)

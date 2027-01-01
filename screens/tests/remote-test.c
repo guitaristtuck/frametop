@@ -35,6 +35,8 @@ void ft_vr_screen_destroy(int i) { (void)i, ++g_destroyed; }
 bool ft_vr_remote_create(int i, const char *l, double m, bool *r) { (void)i, (void)l, (void)m; *r = false; return true; }
 static char g_named[256];   // the last ft_vr_remote_named: "INDEX HOST APP" (the index is the number - 1)
 void ft_vr_remote_named(int i, const char *h, const char *a) { snprintf(g_named, sizeof g_named, "%d %s %s", i, h, a); }
+static char g_asked[256];   // every ft_vr_remote_host: "WORD HOST;"
+void ft_vr_remote_host(const char *w, const char *h) { const size_t n = strlen(g_asked); snprintf(g_asked + n, sizeof g_asked - n, "%s %s;", w, h); }
 
 static char g_scaled[64];   // the last ft_vr_remote_scale: "INDEX SCALE WxH", "!" for an answer
 void ft_vr_remote_scale(int i, double s, int w, int h, bool a) { snprintf(g_scaled, sizeof g_scaled, "%d %g %dx%d%s", i, s, w, h, a ? "!" : ""); }
@@ -68,6 +70,12 @@ static int fake_stream(const char *host, const char *app) {
         send(3, "state live via network", 22, MSG_NOSIGNAL);
         usleep(100000);
         note("exit", getpid(), host, app);
+        return 1;
+    }
+    if (!strcmp(app, "nohost")) return 1;   // as ft-stream does when nothing answers
+    if (!strncmp(app, "says-", 5)) {   // what it heard instead of a stream: "says-401"
+        char said[64];
+        send(3, said, (size_t)snprintf(said, sizeof said, "state lost %s why", app + 5), 0);
         return 1;
     }
     if (!strncmp(app, "ends-", 5)) {  // live, then off that link for the other one
@@ -798,6 +806,76 @@ static bool app_panel(void) {
     return true;
 }
 
+// No word from the host twice running: it's looked for, once for all its displays, and not again at once.
+static bool looked_for(void) {
+    start(101, "192.0.2.7", "nohost", 60);
+    run(1500);
+    EXPECT(!*g_asked);   // once can be a blip
+    start(102, "192.0.2.7:48089", "window:0x2", 60);   // (it answers: no reason to look for it)
+    run(5000);
+    EXPECT(!strcmp(g_asked, "find 192.0.2.7;"));
+    start(103, "192.0.2.7:48189", "nohost", 60);   // another of its instances: the same computer
+    run(3000);
+    EXPECT(!strcmp(g_asked, "find 192.0.2.7;"));
+    start(101, "192.0.2.8", "nohost", 60);   // moved: counted from the start there
+    run(1500);
+    EXPECT(!strcmp(g_asked, "find 192.0.2.7;"));
+    return true;
+}
+
+// What counts as the host's word: a status of its own, but not no answer (0), nor another computer's refusal.
+static bool whose_answer(void) {
+    start(101, "192.0.2.31", "says-404", 60);
+    start(102, "192.0.2.32", "says-503", 60);
+    run(3500);
+    EXPECT(!*g_asked);
+    start(103, "192.0.2.33", "says-0", 60);
+    start(104, "192.0.2.34", "says-401", 60);
+    start(105, "192.0.2.35", "says-not", 60);   // ("lost not paired")
+    run(3500);
+    EXPECT(strstr(g_asked, "find 192.0.2.33;") && strstr(g_asked, "find 192.0.2.34;") && strstr(g_asked, "find 192.0.2.35;"));
+    EXPECT(!strstr(g_asked, "192.0.2.31") && !strstr(g_asked, "192.0.2.32"));
+    return true;
+}
+
+// A live stream's host: its key is asked for when none is kept, with either kind none is.
+static bool key_kept(void) {
+    start(101, "192.0.2.7:48089", "display:A", 60);
+    run(300);
+    EXPECT(!strcmp(g_asked, "learn 192.0.2.7:48089;"));
+    char dir[PATH_MAX], file[PATH_MAX + 64];
+    snprintf(dir, sizeof dir, "%s/.local/share/frametop-stream/hosts", getenv("HOME"));
+    char mk[PATH_MAX + 16];
+    snprintf(mk, sizeof mk, "mkdir -p %s", dir);
+    EXPECT(system(mk) == 0);
+    static const char *const kinds[] = {"pin", "id"};
+    for (int k = 0; k < 2; ++k) {
+        g_asked[0] = 0;
+        snprintf(file, sizeof file, "%s/192.0.2.%d.%s", dir, 20 + k, kinds[k]);
+        fclose(fopen(file, "w"));
+        char host[32];
+        snprintf(host, sizeof host, "192.0.2.%d:48089", 20 + k);
+        start(102 + k, host, "display:A", 60);
+        run(300);
+        EXPECT(!*g_asked);
+    }
+    // a Mac's Screen Sharing and a room's panel have no such key
+    start(105, "192.0.2.30", "apple:virtual", 60);
+    cmd("remote 106 peer 3 640x480 1.0 room");
+    run(300);
+    EXPECT(!*g_asked);
+    return true;
+}
+
+// A computer whose address changed: its panel's memory stays under the first one, each port its own.
+static bool remembered(void) {
+    cmd("remote 101 start frame 192.0.2.9 Desktop 1920x1080 60 0 1.0 was=192.0.2.7 PC: Main");
+    EXPECT(!strcmp(g_named, "100 192.0.2.7 Desktop"));
+    cmd("remote 102 start frame2 192.0.2.9:48089 window:0x3 1920x1080 60 0 1.0 was=192.0.2.7 key=foot PC: foot");
+    EXPECT(!strcmp(g_named, "101 192.0.2.7:48089 app:foot"));
+    return true;
+}
+
 int main(int argc, char **argv) {
     if (argc > 8 && !strcmp(argv[1], "stream")) {
         snprintf(g_log, sizeof g_log, "%s/events.log", getenv("XDG_RUNTIME_DIR"));
@@ -819,13 +897,14 @@ int main(int argc, char **argv) {
     setenv("FT_PEERPANEL", self, 1);
     unsetenv("FT_TOGETHER_SOCKET");
     setenv("XDG_RUNTIME_DIR", dir, 1);  // ft-stream's logs
+    setenv("HOME", dir, 1);  // the computers' keys: none
     snprintf(g_log, sizeof g_log, "%s/events.log", dir);
     const struct { const char *name; scenario s; } all[] = {
         {"stop then start", stop_start}, {"new settings", new_settings}, {"same host", same_host},
         {"other host", other_host},      {"hung ft-stream", hung},       {"focus and blur", focus_blur},
         {"window closed", window_closed}, {"window retry", window_retry}, {"move retry", move_retry}, {"move direct", move_direct}, {"room panels", room_panels},
         {"room panel refused", room_panel_refused}, {"pointer leaves", pointer_leaves}, {"someone else", someone_else}, {"whose shortcuts", whose_shortcuts},
-        {"named for its tile", named},
+        {"named for its tile", named}, {"looked for", looked_for}, {"whose answer", whose_answer}, {"key kept", key_kept}, {"remembered after a move", remembered},
         {"apple backend", apple_backend}, {"app panel resize and focus", app_panel},
         {"app panel buffers", app_panel_buffers}, {"app panel releases", app_panel_releases}, {"app panel number", app_panel_number},
     };

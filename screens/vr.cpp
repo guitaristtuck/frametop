@@ -6670,6 +6670,8 @@ bool ft_vr_remote_create(int index, const char *label, double metres, bool *rest
     return true;
 }
 
+void ft_vr_remote_host(const char *word, const char *host) { RunLayout({"remote", word, host}); }
+
 void ft_vr_remote_named(int index, const char *host, const char *app) {
     if (!g_vr || !g_screens.count(index)) return;
     TileKnown(index, std::string("remote:") + (host && *host ? host : "?") + "/" + (app && *app ? app : "?"));

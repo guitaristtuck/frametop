@@ -594,11 +594,33 @@ The user decided remote displays are Frametop displays, with the same controls a
 - The floating windows' panels made on demand, tested live.
 - Sound in the headset, by ear: one copy, in time with the picture.
 - Over the network, a lost frame still waits for a keyframe. Reference frame invalidation (moonlight-common-c's `CAPABILITY_REFERENCE_FRAME_INVALIDATION_HEVC`) would recover without one, if the decoder copes.
-- Find the dongle again if its address changes (the hotspot's DHCP), and a host whose own address changes (the token and pin files are named by it).
+- Find the dongle again if its address changes (the hotspot's DHCP).
+- Follow a Mac's Screen Sharing whose address changes: it has no certificate to know it by. Its card's Address field moves it by hand.
 - "Approve on the PC" instead of the password (our Vibepollo fork), later if wanted.
 - A per-display mouse mode (relative, for games).
 - The host's own keyboard and mouse driving Frametop while the headset is worn: [host-input.md](host-input.md).
 - A picture for a stream that's connecting or lost.
+
+## A computer whose address changes
+
+A router can give a computer another address, and Ethernet and Wi-Fi each have their own. Frametop knows a Vibepollo or Sunshine computer by its certificate's public key (the pin from signing in), which stays the same across restarts and network adapters, and follows it (`layout/ft_findhost.py`):
+
+- A stream that ends twice in a row without a word from the computer makes ft-screens run `ft-layout remote find ADDRESS` (`screens/remote.c`), once a minute at most for a computer.
+- If the saved address still shows the key, nothing changes. Otherwise it lists the GameStream computers on the home network (`avahi-browse`) and reads each one's key from a TLS handshake, on the Web UI's port or GameStream's HTTPS one. No login, token or PIN is sent.
+- The one with the same key is the computer. Its address in the layout and its sign-in files move to the new one, its connected displays start over in their panels, and a notice says so. There's one address for each computer: the old one isn't kept as another to try.
+- Its panels' dashboard places, size locks and the like stay remembered under the first address (`first_address` in the layout, `was=` in ft-screens' start command).
+
+A computer paired by PIN has no pin from a sign-in, so the first live stream from it has ft-screens run `ft-layout remote learn ADDRESS`, which keeps the key as `ADDRESS.id`. One that hasn't streamed since this was added can't be followed until it has.
+
+It doesn't follow:
+
+- a Mac's Screen Sharing, which has no such certificate;
+- a computer added by host name (the resolver's job) or set to Dongle only;
+- one that doesn't announce itself on this network (another subnet, a VPN, mDNS off);
+- one whose new address another computer in Remote Displays still has, unless that one moved too: sign-ins are kept by address;
+- one whose Vibepollo or Sunshine was installed again with a new certificate: remove it and add it again.
+
+For those the Address field on its card (`ft-layout remote host NAME address=ADDRESS`) moves it by hand, with its sign-in and displays. That's refused if a computer with another key answers there.
 
 ## Open questions
 

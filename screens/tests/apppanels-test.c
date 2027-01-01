@@ -22,6 +22,7 @@ enum ft_attention ft_vr_screen_attention(int i) { (void)i; return FT_HIDDEN; }
 void ft_vr_screen_destroy(int i) { (void)i; }
 bool ft_vr_remote_create(int i, const char *l, double m, bool *r) { (void)i, (void)l, (void)m; *r = false; return true; }
 void ft_vr_remote_named(int i, const char *h, const char *a) { (void)i, (void)h, (void)a; }
+void ft_vr_remote_host(const char *w, const char *h) { (void)w, (void)h; }
 void ft_vr_remote_scale(int i, double s, int w, int h, bool a) { (void)i, (void)s, (void)w, (void)h, (void)a; }
 
 static struct wl_event_loop *g_loop;

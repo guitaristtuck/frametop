@@ -513,6 +513,16 @@ class Backend(QObject):
             return self.message.emit("The dongle's address is an IP address", True)
         self._run(f"Setting {name}'s dongle", "remote", "host", name, "direct=" + (",".join(addresses) or "none"))
 
+    @Slot(str, str)
+    def setAddress(self, name, text):
+        """Another address for the same computer, its sign-in and displays kept (layout/ft_findhost.py).
+        On its own Frametop follows one that it can find by its key."""
+        address = text.strip()
+        if not re.fullmatch(r"[A-Za-z0-9.:-]{1,64}", address):
+            self.changed.emit()
+            return self.message.emit("The address is a host name or an IP address", True)
+        self._run(f"Changing {name}'s address", "remote", "host", name, f"address={address}", then=self.changed.emit)
+
     @staticmethod
     def _host_id(address):
         """A host's <uniqueid> from its serverinfo (Vibepollo can take seconds to answer)."""

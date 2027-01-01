@@ -37,4 +37,6 @@ Fixed bugs:
 | R4 | DEE-261 | From the code | A desktop stop SIGTERMed its ft-streams and exited. One that hung was an orphan nobody killed | Fixed in `144bd31`. ft-stream ends itself 25 s after its way out starts (`alarm`). Not modelled. An orphan can still overlap the next desktop's stream of its display for up to 25 s |
 | R5 | DEE-262 | From the logs (minor) | A 404 that never clears retried every 30 s for good | Fixed in `144bd31`. A stream that ended with a 404 backs off up to 5 minutes. It still retries, and connecting it again tries at once |
 
+Not modelled: a display that ends twice in a row without a word from its host has ft-screens run `ft-layout remote find` (`layout/ft_findhost.py`). When that finds the host at another address, each of its displays gets new settings, the same way as from Remote Displays ("you disconnect it, or its settings change").
+
 A stuck ft-stream keeps `frametop-input-HOST.lock` and `frametop-audio-HOST.lock` until it dies, so the host's other streams get no keyboard, mouse or sound.

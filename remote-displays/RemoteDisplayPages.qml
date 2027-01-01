@@ -609,6 +609,19 @@ Item {
                                     onClicked: backend.removeHost(hostCard.modelData.name)
                                 }
                             }
+                            // Frametop follows a computer whose address changes (layout/ft_findhost.py).
+                            // By hand for one it can't find: another network, a VPN, a Mac's Screen Sharing.
+                            RowLayout {
+                                Controls.Label { text: "Address:" }
+                                Controls.TextField {
+                                    objectName: "hostAddress"
+                                    text: hostCard.modelData.address
+                                    Layout.preferredWidth: Kirigami.Units.gridUnit * 9
+                                    onEditingFinished: if (text.trim() !== hostCard.modelData.address) backend.setAddress(hostCard.modelData.name, text)
+                                    Controls.ToolTip.text: "Change it if this computer moved and Frametop didn't find it. Its displays and sign-in are kept."
+                                    Controls.ToolTip.visible: hovered
+                                }
+                            }
                             // How its streams reach it: its Steam Link dongle on the Frame's hotspot
                             // (no router in the way) or the home network. Without a dongle, the
                             // network, and Find to look for one.

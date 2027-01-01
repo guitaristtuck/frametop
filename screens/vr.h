@@ -88,6 +88,9 @@ bool ft_vr_remote_create(int index, const char *label, double metres, bool *rest
 // What the remote screen shows (its host and app, each time they're set): its dashboard tile's
 // memory key. Another display on the same panel is another key.
 void ft_vr_remote_named(int index, const char *host, const char *app);
+// `ft-layout remote WORD HOST` in the background (layout/ft_findhost.py): "find", its streams can't reach
+// it, or "learn", one is live and no key is kept for it.
+void ft_vr_remote_host(const char *word, const char *host);
 // A PC app window's scale, as ft-layout says it (remote.c's "remote N scale"); 0: its PC takes none. With
 // the size its stream has or will have for it (0 x 0: not said); `answer`: to the scale asked for here.
 void ft_vr_remote_scale(int index, double scale, int width, int height, bool answer);

@@ -81,6 +81,9 @@ struct remote {
     uint32_t restart_at;   // ms: start it then (0: not waiting to)
     uint32_t started_ms;
     int failures;          // quick ends in a row, for the back-off
+    int unreached;         // ends in a row with no word from the host, however long they took
+    bool lived;            // this run of its stream was live
+    uint32_t asked_ms;     // ms: its host was looked for then (0: it wasn't)
     uint32_t quit_at;      // ms: it was asked to end then (0: it wasn't), for the SIGKILL
     bool free_size, local_shortcuts;  // opt-in, per app panel connection
     bool asks_shortcuts;   // ..."shortcuts desktop": it wants them itself (ft_remote_which)
@@ -171,6 +174,53 @@ static void say_press(struct remote *r, const char *word, uint32_t code, bool pr
     r->up[r->n_up].word = word, r->up[r->n_up++].code = code;
 }
 
+// A GameStream host of its own, whose key tells it from others: not a Mac's Screen Sharing, a room's
+// panel or an app panel.
+static bool has_host(const struct remote *r) {
+    return *r->host && !r->attached && strncmp(r->app, "apple:", 6) != 0 && strncmp(r->app, "peer:", 5) != 0;
+}
+
+// Whether its key is kept (layout/ft_findhost.py: from signing in, or from a live stream).
+static bool host_known(const char *host) {
+    const char *home = getenv("HOME"), *const kinds[] = {"pin", "id"};
+    const int n = (int)strcspn(host, ":");
+    for (int k = 0; k < 2; ++k) {
+        char path[PATH_MAX];
+        snprintf(path, sizeof path, "%s/.local/share/frametop-stream/hosts/%.*s.%s", home ? home : "", n, host, kinds[k]);
+        if (access(path, F_OK) == 0) return true;
+    }
+    return false;
+}
+
+// Two hosts' addresses without their ports: a computer can run an instance for each display.
+static bool same_computer(const char *a, const char *b) {
+    const size_t n = strcspn(a, ":");
+    return n == strcspn(b, ":") && !strncmp(a, b, n);
+}
+
+// Its stream ended. Twice in a row with no word from the host: it may have another address now, so
+// ft-layout looks for it, and has its streams start over there. Once a minute at most for a host,
+// whichever of its displays asks.
+#ifndef FT_REMOTE_FIND_MS
+#define FT_REMOTE_FIND_MS 60000
+#endif
+static void find_host(struct remote *r) {
+    // An HTTP status is the host's word, but 0 or less is no answer, and a 401 or 403 can be from another
+    // computer that has its old address now.
+    const int status = !strncmp(r->state, "lost ", 5) ? atoi(r->state + 5) : 0;
+    const bool answered = r->lived || (status >= 100 && status != 401 && status != 403) ||
+                          !strcmp(r->state, "lost the dongle link is down");
+    r->unreached = answered ? 0 : r->unreached + 1;
+    if (r->unreached < 2 || !has_host(r)) return;
+    const uint32_t t = now_ms() | 1;
+    for (int i = 0; i < FT_REMOTE_MAX; ++i) {
+        const struct remote *o = &g_remotes[i];
+        if (o->used && o->asked_ms && same_computer(o->host, r->host) && t - o->asked_ms < FT_REMOTE_FIND_MS) return;
+    }
+    r->asked_ms = t;
+    ft_vr_remote_host("find", r->host);
+}
+
 static void disconnect(struct remote *r) {
     r->owed = 0, r->n_up = 0;
     if (r->source) wl_event_source_remove(r->source);
@@ -194,7 +244,11 @@ static void message(struct remote *r, const char *msg, const int *fds, int nfds)
     } else if (strncmp(msg, "state ", 6) == 0) {
         snprintf(r->state, sizeof r->state, "%.95s", msg + 6);
         wlr_log(WLR_INFO, "remote %d (%s): %s", r->index + 1, r->client, r->state);
-        if (strncmp(r->state, "live", 4) == 0) r->failures = 0;
+        if (strncmp(r->state, "live", 4) == 0) {
+            r->failures = 0;
+            if (!r->lived && has_host(r) && !host_known(r->host)) ft_vr_remote_host("learn", r->host);
+            r->lived = true;
+        }
         // On its way out by itself: its exit gets FT_REMOTE_QUIT_MS, as a stop's does. One that
         // hung there (the decoder's close, Disconnect Monitor) used to hold every display of its
         // host for good.
@@ -311,10 +365,19 @@ static void say_modifiers(struct remote *r) {
     send(r->fd, msg, (size_t)at, MSG_NOSIGNAL | MSG_DONTWAIT);
 }
 
+// What its panel's dashboard place, size lock and the like are remembered under: HOST, or for a computer
+// whose address changed the one it had first (`was`), with HOST's port.
+static const char *known_as(const char *host, const char *was, char *out, size_t size) {
+    if (!*was) return host;
+    snprintf(out, size, "%s%s", was, host + strcspn(host, ":"));
+    return out;
+}
+
 static bool start_stream(struct remote *r) {
     r->restart_at = 0;
     r->quit_at = 0;
     r->started_ms = now_ms();
+    r->lived = false;
     snprintf(r->state, sizeof r->state, "lost");
     char *exe = is_peer(r) ? g_peerpanel : is_apple(r) ? g_appless : g_stream, log[PATH_MAX];
     if (!*exe) return false;
@@ -642,6 +705,7 @@ bool ft_remote_child(pid_t pid, int status) {
             wlr_log(WLR_INFO, "remote %d: its window closed on the host, the panel goes", r->index + 1);
         } else if (r->used && !r->restart_at) {
             schedule_restart(r);
+            find_host(r);
         }
         return true;
     }
@@ -725,7 +789,7 @@ bool ft_remote_command(const char *cmd, char *reply, int size) {
         snprintf(c.app, sizeof c.app, "peer:%d", panel);
     } else if (sscanf(cmd, "remote %*d start %63s %63s %191s %dx%d %d %d %lf %n", c.client, c.host, c.app, &c.width,
                       &c.height, &c.fps, &c.bitrate, &c.metres, &label_at) != 8) {
-        return snprintf(reply, size, "error remote <N> start <client> <host> <app> <W>x<H> <fps> <kbit/s> <metres> [key=APP] [label]"), true;
+        return snprintf(reply, size, "error remote <N> start <client> <host> <app> <W>x<H> <fps> <kbit/s> <metres> [was=ADDRESS] [key=APP] [label]"), true;
     } else if (!plain(c.client, "._-") || !plain(c.host, ".:-") || !plain(c.app, strncmp(c.app, "apple:", 6) ? "{}._:-" : "{}._:@-") || !strncmp(c.app, "peer:", 5)) {
         return snprintf(reply, size, "error client, host or app has other characters"), true;
     }
@@ -733,6 +797,15 @@ bool ft_remote_command(const char *cmd, char *reply, int size) {
     const bool rate = peer || (c.fps >= 1 && c.fps <= 240 && c.bitrate >= 0 && c.bitrate <= 500000);   // a room's panel has its sender's
     if (c.width < 64 || c.height < 64 || c.width > 8192 || c.height > 8192 || !rate || !(c.metres >= 0.15 && c.metres <= 20))
         return snprintf(reply, size, "error size, fps, bitrate or width out of range"), true;
+    char was[64] = "";
+    if (!peer && label_at && !strncmp(cmd + label_at, "was=", 4)) {   // the address it's remembered under
+        const char *w = cmd + label_at + 4;
+        const int n = (int)strcspn(w, " ");
+        if (n < (int)sizeof was) memcpy(was, w, (size_t)n), was[n] = 0;
+        if (!plain(was, ".-")) was[0] = 0;
+        label_at += 4 + n;
+        while (cmd[label_at] == ' ') ++label_at;
+    }
     if (!peer && label_at && !strncmp(cmd + label_at, "key=", 4)) {   // a PC window's app: its tile memory's key
         const char *k = cmd + label_at + 4;
         const int n = (int)strcspn(k, " ");
@@ -756,13 +829,15 @@ bool ft_remote_command(const char *cmd, char *reply, int size) {
         *r = (struct remote){.used = true, .index = index, .fd = -1, .shown = -1, .attention = -1};
     } else {
         stop_stream(r);  // new settings: it starts over once the old one has gone
+        r->unreached = 0, r->asked_ms = 0;
     }
     memcpy(r->client, c.client, sizeof r->client);
     memcpy(r->host, c.host, sizeof r->host);
     memcpy(r->app, c.app, sizeof r->app);
     memcpy(r->label, c.label, sizeof r->label);
     memcpy(r->key, c.key, sizeof r->key);
-    ft_vr_remote_named(index, r->host, *r->key ? r->key : r->app);   // (a new slot, or new settings on this one)
+    char known[128];
+    ft_vr_remote_named(index, known_as(r->host, was, known, sizeof known), *r->key ? r->key : r->app);   // (a new slot, or new settings on this one)
     r->width = c.width, r->height = c.height, r->fps = c.fps, r->bitrate = c.bitrate, r->metres = c.metres;
     if (peer && !*g_peerpanel) return snprintf(reply, size, "error no ft-peerpanel (together/build, or $FT_PEERPANEL)"), true;
     if (apple && !*g_appless) return snprintf(reply, size, "error no ft-appless next to ft-screens (or $FT_APPLESS)"), true;
